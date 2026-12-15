@@ -7,8 +7,9 @@
 
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04+-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com)
 [![Monad](https://img.shields.io/badge/Monad-Testnet-836EF9?style=flat-square)](https://monad.xyz)
-[![Version](https://img.shields.io/badge/Node%20Version-v0.14.3-brightgreen?style=flat-square)](https://docs.monad.xyz)
-[![Chain ID](https://img.shields.io/badge/Chain%20ID-10143-blue?style=flat-square)](https://docs.monad.xyz/developer-essentials/testnets)
+[![Version](https://img.shields.io/badge/Node%20Version-v0.17.0-brightgreen?style=flat-square)](https://github.com/category-labs/monad-bft/releases/tag/v0.17.0)
+[![monad-services](https://img.shields.io/badge/monad--services-v0.1.0-brightgreen?style=flat-square)](https://github.com/category-labs/monad-services/releases/tag/v0.1.0)
+[![Chain ID](https://img.shields.io/badge/Chain%20ID-10143-blue?style=flat-square)](https://docs.monad.xyz/developer-essentials/testnet)
 
 [hazennetworksolutions.com](https://hazennetworksolutions.com)
 
@@ -16,10 +17,10 @@
 
 ---
 
-> **Yazar:** HazenNetworkSolutions  
+> **Yazar:** Hazen Network Solutions  
 > **Ağ:** Monad Testnet (Chain ID: 10143)  
-> **Versiyon:** v0.14.3  
-> **Son Güncelleme:** 19 Mayıs 2026  
+> **Versiyon:** `monad` v0.17.0 + `monad-services` v0.1.0  
+> **Son Güncelleme:** 15 Aralık 2026  
 > **Resmi Docs:** [docs.monad.xyz](https://docs.monad.xyz/node-ops)
 
 ---
@@ -42,12 +43,13 @@
 
 | Bileşen | Minimum |
 |---|---|
-| İşletim Sistemi | Ubuntu 24.04+ (bare-metal, VM değil) |
-| CPU | 16 fiziksel çekirdek @ 4.5GHz (AMD Ryzen 7950X/9950X önerilir) |
-| RAM | 32GB minimum (64GB önerilir) |
-| Disk 1 (TrieDB) | 2TB NVMe SSD — ayrı, RAID olmayan |
-| Disk 2 (OS) | 500GB+ NVMe SSD |
-| Kernel | Linux 6.8.0-60 veya üstü |
+| İşletim Sistemi | Ubuntu 24.04+ (bare-metal; VM / bulut değil) |
+| CPU | 16 çekirdek @ 4.5 GHz+ base clock (ör. AMD Ryzen 9950X / 7950X, AMD EPYC 4584PX) |
+| RAM | 32 GB+ |
+| Disk 1 (TrieDB) | 2 TB NVMe — ayrı, RAID olmayan |
+| Disk 2 (OS / MonadBFT) | 500 GB NVMe |
+| Disk tipi | PCIe Gen4x4 NVMe SSD veya üstü |
+| Bant genişliği | 300 Mbit/s (validator) / 100 Mbit/s (full node) |
 
 > ⚠️ SMT/HyperThreading BIOS'tan kapatılmalıdır.  
 > ⚠️ TrieDB diski RAID yapılandırması ve mount noktası olmayan ayrı bir disk olmalıdır.
@@ -101,6 +103,8 @@ curl -sSL $CL_BUCKET/scripts/testnet/restore_from_snapshot.sh | bash
 
 > ⚠️ Snapshot restore tamamlanmadan servisleri başlatma.
 
+> ℹ️ MIP-8 hard fork'undan (testnet: 12 Ağustos 2026) beri hard reset TrieDB'yi otomatik olarak **sadece page** (`State machine kind: monad`) kurar. `.env`'de `REMOTE_VALIDATORS_URL` / `REMOTE_FORKPOINT_URL` yoksa `forkpoint.toml` ve `validators.toml` dosyalarını resmi [Hard Reset Instructions](https://docs.monad.xyz/node-ops/node-recovery/hard-reset) sayfasındaki gibi elle çek.
+
 ---
 
 ### 1.3 Sunucu Değişikliği (Key Göçü)
@@ -120,23 +124,91 @@ curl -sSL $CL_BUCKET/scripts/testnet/restore_from_snapshot.sh | bash
 
 Yeni versiyon duyuruları:
 - Telegram: [Monad Node Announcements](https://t.me/MonadNodeAnnouncements)
-- Discord: `#mainnet-fullnode-announcements`
+- Discord: `#mainnet-fullnode-announcements` (full node), `#mainnet-validator-announcements` (validator)
+- Sürüme özel adımlar: [docs.monad.xyz/node-ops/upgrade-instructions](https://docs.monad.xyz/node-ops/upgrade-instructions)
+- Güncel ağ sürümleri: [docs.monad.xyz/networks.json](https://docs.monad.xyz/networks.json)
+
+> ⚠️ Sadece ağın için resmi duyuru geldikten sonra güncelle (GitHub release notları da aynısını söylüyor). VDP validator'larından duyurudan sonraki 48 saat içinde güncellemesi bekleniyor.
+
+### 2.1 Güncel Testnet Yükseltmesi: v0.16.7 → v0.17.0
+
+Değişenler: RPC yeni `monad-services` paketine taşındı, kimliksiz UDP kaldırıldı (**UDP 8001 açık olmalı**, 8000/udp artık dinlenmiyor) ve `node.toml` içindeki `deterministic_raptorcast_rollout` anahtarı silinmeli.
 
 ```bash
-# Yeni versiyonu buraya yaz
-VERSION="0.14.3"
+# 1. Ön kontroller
+grep -n deterministic_raptorcast_rollout /home/monad/monad-bft/config/node.toml   # hiçbir şey yazdırmamalı (yazdırırsa satırı sil)
+ufw status | grep 8001                                                             # yoksa: ufw allow 8001/udp
 
-apt update && apt install --reinstall monad=${VERSION} -y \
+# 2. Servisleri durdur (needrestart kurulum sırasında yeniden başlatmasın)
+systemctl stop monad-bft monad-execution monad-rpc
+
+# 3. Sadece v0.16.5 veya öncesinden geliyorsan: yenilenen APT anahtarını tekrar al
+curl -fsSL https://bucket.monadinfra.com/config/category-labs-apt-key.asc \
+  | gpg --dearmor --yes -o /etc/apt/keyrings/category-labs.gpg
+
+# 4. İki paketi tek komutta kur ve sabitle
+apt update && apt install monad=0.17.0 monad-services=0.1.0 -y --allow-change-held-packages
+apt-mark hold monad monad-services
+
+readlink -f /usr/local/bin/monad-rpc   # beklenen: /usr/bin/monad-rpc
+dpkg -S /usr/local/bin/monad-rpc       # beklenen: monad-services: /usr/local/bin/monad-rpc
+
+# 5. Başlat ve doğrula
+systemctl daemon-reload
+systemctl start monad-bft monad-execution monad-rpc
+# (RPC sunmayan node: systemctl disable --now monad-rpc && systemctl start monad-bft monad-execution)
+systemctl status monad-bft monad-execution monad-rpc --no-pager -l
+ss -uln | grep -E ':800[01] '          # sadece 8001 görünmeli
+dpkg-query -W monad monad-services     # beklenen: monad 0.17.0, monad-services 0.1.0
+```
+
+> Eski sürüm kapanırken `waltrace thread stopped` hataları ve `triedb_val_set.rs` / `ipc.rs` panic'leri görülmesi normaldir.  
+> RPC sunuyorsan: `eth_simulateV1` artık varsayılan olarak `validation: false`.
+
+### 2.2 v0.16.7'ye Geri Dönüş (Rollback)
+
+```bash
+systemctl stop monad-bft monad-execution monad-rpc
+apt-mark unhold monad monad-services
+apt remove monad-services -y
+apt install --reinstall monad=0.16.7 -y --allow-downgrades --allow-change-held-packages
+apt-mark hold monad
+rm -f /home/monad/monad-bft/config/peers.toml   # v0.16.7, v0.17.0'ın peers.toml dosyasını okuyamaz
+systemctl start monad-bft monad-execution monad-rpc
+```
+
+### 2.3 Hâlâ v0.14.x / v0.15.x Çalışan Node (slot-encoded DB)
+
+Testnet, MIP-8'i (page-encoded depolama, `MONAD_TEN`) 12 Ağustos 2026'da aktifleştirdi. v0.16.0'dan itibaren testnet node'u page timeline olmadan açılmıyor; `monad-mpt --upgrade` / `--repair` ise v0.16.6'da kaldırıldı. Bu yükseltmeleri kaçırmış bir node için pratik yol:
+
+1. APT anahtarını yenile ve `monad=0.17.0 monad-services=0.1.0` kur (Bölüm 2.1, adım 2–4)
+2. `node.toml`'u güncel [testnet şablonu](https://bucket.monadinfra.com/config/testnet/latest/full-node-node.toml) ile karşılaştır: `[peer_discovery]` artık `self_address` (sadece IP), `self_tcp_port`, `self_auth_port` kullanıyor; `[prometheus]` v0.16.0'da `[metrics]` oldu; `deterministic_raptorcast_rollout` silinmeli. Name record'u `SELF_RECORD_SEQ_NUM` = önceki + 1 ile yeniden imzala (Bölüm 7.1)
+3. **Hard Reset** yap (Bölüm 1.2) — fork sonrası TrieDB'yi sadece page olarak kurar
+4. Doğrula: `monad-mpt --storage /dev/triedb` → `Primary: State machine kind: monad`
+
+> Validator'da uygulamadan önce bu yolu Monad Discord'unda teyit et.
+
+### 2.4 Genel Şablon (sonraki sürümler)
+
+```bash
+# Duyurulan sürümleri buraya yaz
+VERSION="0.17.0"
+SERVICES_VERSION="0.1.0"
+
+systemctl stop monad-bft monad-execution monad-rpc
+apt update && apt install monad=${VERSION} monad-services=${SERVICES_VERSION} -y \
   --allow-downgrades --allow-change-held-packages
-
-systemctl restart monad-bft monad-execution monad-rpc
+apt-mark hold monad monad-services
+systemctl daemon-reload
+systemctl start monad-bft monad-execution monad-rpc
 
 # Doğrula
-monad-rpc --version
+dpkg-query -W monad monad-services
+monad-rpc -V
 systemctl status monad-bft monad-execution monad-rpc --no-pager | grep Active
 ```
 
-> Release notlarını mutlaka oku. `node.toml` değişikliği varsa ilgili alanları güncelle.
+> Önce sürüme özel yükseltme sayfasını mutlaka oku. `node.toml` değişikliği gerekiyorsa servisleri başlatmadan önce ilgili alanları güncelle.
 
 ---
 
@@ -169,26 +241,21 @@ curl -sSL https://bucket.monadinfra.com/scripts/monad-status.sh \
 monad-status
 ```
 
-### monlog (BFT Log Analizi)
+### ledger-tail ile Konsensüs Bilgisi
 ```bash
-# monad kullanıcısına journal erişimi ver (root olarak)
-usermod -a -G systemd-journal monad
-
-# monad kullanıcısı olarak kur ve çalıştır
-su - monad
-cd /home/monad
-curl -sSL https://pub-b0d0d7272c994851b4c8af22a766f571.r2.dev/scripts/monlog -O
-chmod u+x ./monlog
-./monlog           # Tek seferlik
-watch -d "./monlog"  # Canlı izleme
+systemctl start monad-ledger-tail
+journalctl -fu monad-ledger-tail
 ```
+
+> Rehberin önceki sürümündeki `monlog` script'i eski adresinde artık yok (404).
 
 ### TrieDB Disk Doluluk
 ```bash
 monad-mpt --storage /dev/triedb
 ```
 
-> TrieDB %80 dolunca otomatik compact yapar. Kapasiteyi düzenli izle.
+> TrieDB %80 dolunca otomatik compact yapar. Kapasiteyi düzenli izle.  
+> `Active timelines` bölümünde tek bir `Primary: State machine kind: monad` (page-encoded) görünmeli.
 
 ### Log İzleme
 ```bash
@@ -197,21 +264,21 @@ journalctl -u monad-execution -f --no-pager
 journalctl -u monad-rpc -f --no-pager
 ```
 
-### OTEL Metrics Push (VDP Zorunlu)
+### Metrikler (Prometheus, port 9143)
 
-VDP kapsamında Monad Foundation, metriklerin kendi altyapısına aktif olarak push edilmesini zorunlu tutar. Aşağıdaki script SECP key'inizi otomatik tespit ederek OTEL Collector'ı yapılandırır:
+v0.16.0'dan beri `monad-bft`, `9143/TCP` üzerinde yerleşik bir Prometheus endpoint'i sunar (varsayılan açık). `monad-rpc` ise `9144` kullanır.
 
 ```bash
-curl -fsSL -o /tmp/otel-validator-setup.sh https://bucket.monadinfra.com/tmp/otel-validator-setup.sh
-echo "92cca0add5456db13c792b6e1b484999724b348ebd41a40a73d7f42086f26a23  /tmp/otel-validator-setup.sh" | sha256sum -c && sudo bash /tmp/otel-validator-setup.sh
+curl -s http://127.0.0.1:9143/metrics | head
 ```
 
-Doğrulama:
+> Metriklerin OTEL collector ile toplanması (eski `otel-validator-setup.sh` push'u) **deprecated**. `9143`'ü herkese kapalı tut, sadece Monad Foundation izleme IP'sine izin ver; Foundation duyurduğunda resmi [Prometheus Metrics Migration](https://docs.monad.xyz/node-ops/upgrade-instructions/prometheus-metrics-migration) sayfasını uygula. Validator bazında uyum durumu: [validator-data/testnet.json](https://bucket.monadinfra.com/validator-data/testnet.json).
+
+### Sürüm
 ```bash
-curl -s http://localhost:8889/metrics | grep secp_key | head -3
+dpkg-query -W monad monad-services
+monad-rpc -V
 ```
-
-> Script idempotent'tir — zaten yapılandırılmışsa değişiklik yapmadan çıkar.
 
 ---
 
@@ -243,7 +310,7 @@ apt install -y curl nvme-cli aria2 jq rsync parted cpufrequtils mdadm
 # ── 2. Kernel Kontrolü ───────────────────────────────────────────
 KERNEL=$(uname -r)
 echo "[2/6] Mevcut kernel: $KERNEL"
-echo "      Gereken: 6.8.0-60 veya üstü"
+echo "      (Resmi dokümanlar artık minimum kernel vermiyor; Ubuntu 24.04 güncel tutulmalı)"
 
 # ── 3. SMT (HyperThreading) Kapatma ──────────────────────────────
 echo "[3/6] SMT kapatılıyor (GRUB nosmt)..."
@@ -460,7 +527,7 @@ Script'i çalıştırmadan önce aşağıdakileri doldur ve çalıştır:
 ```bash
 # Zorunlu
 export NODE_NAME="full_PROVIDERNAME"
-# Örn: export NODE_NAME="full_HazenNetworkSolutions"
+# Örn: export NODE_NAME="full_HazenNetworkSolutions-1"
 
 export BENEFICIARY="0x0000000000000000000000000000000000000000"
 # Full node için burn adresi kullanılır.
@@ -471,8 +538,8 @@ export SELF_RECORD_SEQ_NUM=1
 
 # Mevcut key'leri restore edeceksen (sunucu göçü):
 # IKM değerlerini backup dosyalarındaki "Keystore secret:" satırından al
-# export SECP_IKM="306c9aa1..."
-# export BLS_IKM="8ec77aeb..."
+# export SECP_IKM="<SECP_IKM_HEX>"
+# export BLS_IKM="<BLS_IKM_HEX>"
 ```
 
 ### 6.2 Faz 2 Script
@@ -506,11 +573,12 @@ Components: main
 Signed-By: /etc/apt/keyrings/category-labs.gpg
 EOF
 
-curl -fsSL https://pkg.category.xyz/keys/public-key.asc \
+curl -fsSL https://bucket.monadinfra.com/config/category-labs-apt-key.asc \
   | gpg --dearmor --yes -o /etc/apt/keyrings/category-labs.gpg
 
-apt update && apt install -y monad
-echo "  ✅ Monad kuruldu: $(monad-rpc --version 2>&1 | grep -o 'v[0-9.]*' | head -1)"
+apt update && apt install -y monad=0.17.0 monad-services=0.1.0
+apt-mark hold monad monad-services
+echo "  ✅ Kuruldu: $(dpkg-query -W -f='${Package} ${Version}  ' monad monad-services)"
 
 # ── 3. Kullanıcı ve Dizin Yapısı ─────────────────────────────────
 echo "[3/9] monad kullanıcısı ve dizinler oluşturuluyor..."
@@ -550,7 +618,7 @@ EOF
 
 # Şifreyi yedekle
 echo "Keystore password: ${KP}" > /opt/monad/backup/keystore-password-backup
-echo "  ✅ Keystore şifresi: $KP"
+echo "  ✅ Keystore şifresi oluşturuldu (ekrana yazdırılmadı)."
 echo "  ✅ Yedek: /opt/monad/backup/keystore-password-backup"
 
 source /home/monad/.env
@@ -624,10 +692,9 @@ ufw allow ssh
 ufw allow 8000
 ufw allow 8001
 ufw --force enable
-# UDP spam koruması (reboot'ta sıfırlanır; kalıcı yapmak için iptables-persistent kur)
-iptables -I INPUT -p udp --dport 8000 -m length --length 0:1400 -j DROP
-echo "  ✅ UFW aktif. Portlar: 22 (SSH), 8000, 8001"
-echo "  ℹ️  iptables kuralı reboot'ta sıfırlanır. Kalıcı için: apt install iptables-persistent"
+# v0.17.0+: raptorcast sadece authenticated UDP 8001 kullanıyor (UDP 8000 artık dinlenmiyor),
+# bu yüzden eski UDP 8000 spam iptables kuralı testnet'te gerekmiyor.
+echo "  ✅ UFW aktif. Portlar: 22 (SSH), 8000 (TCP), 8001 (authenticated UDP)"
 
 # ── 9. Dosya İzinleri ────────────────────────────────────────────
 echo "[9/9] Dosya izinleri ayarlanıyor..."
@@ -670,22 +737,25 @@ echo "Seq num: ${SELF_RECORD_SEQ_NUM:-1}"
 # İmza oluştur
 source /home/monad/.env
 monad-sign-name-record \
-  --address ${SERVER_IP}:8000 \
+  --ip ${SERVER_IP} \
+  --tcp-port 8000 \
   --authenticated-udp-port 8001 \
   --keystore-path /home/monad/monad-bft/config/id-secp \
   --password "${KEYSTORE_PASSWORD}" \
   --self-record-seq-num ${SELF_RECORD_SEQ_NUM:-1}
 ```
 
-Çıkan 3 satırı `node.toml` dosyasının `[peer_discovery]` bölümüne yaz:
+Çıkan 5 satırı `node.toml` dosyasının `[peer_discovery]` bölümüne yaz (eski `--address IP:PORT` bayrağı v0.15.2'de kaldırıldı):
 
 ```bash
 nano /home/monad/monad-bft/config/node.toml
 ```
 
 ```toml
-self_address = "<SUNUCU_IP>:8000"
+self_address = "<SUNUCU_IP>"
+self_tcp_port = 8000
 self_record_seq_num = 1
+self_auth_port = 8001
 self_name_record_sig = "<IMZA_HEX>"
 ```
 
@@ -698,21 +768,26 @@ enable_client = true
 expand_to_group = true
 ```
 
+Kaldırılan anahtarın olmadığından emin ol (yoksa v0.17.0 açılmaz):
+```bash
+grep -n deterministic_raptorcast_rollout /home/monad/monad-bft/config/node.toml   # hiçbir şey yazdırmamalı
+```
+
 ### 7.2 TrieDB Formatlama
 
 ```bash
-systemctl start monad-mpt
-sleep 10
-journalctl -u monad-mpt -n 20 -o cat
+monad-mpt --storage /dev/triedb --truncate --state-machine monad --yes
 ```
 
-Beklenen çıktı sonunda şu satırlar görünmeli:
+Beklenen çıktı (kısaltılmış):
 ```
 MPT database on storages:
           Capacity           Used      %  Path
            X.XX Tb      ...Mb  0.01%  "/dev/..."
 ...
-monad-mpt.service: Deactivated successfully.
+Active timelines:
+     Primary:
+        State machine kind: monad
 ```
 
 ### 7.3 Snapshot Yükleme
@@ -731,6 +806,8 @@ Başarılı çıktı:
 Snapshot imported at block ID: XXXXXXXX
 ```
 
+Alternatif sağlayıcı (Category Labs): `curl -sSL https://pub-b0d0d7272c994851b4c8af22a766f571.r2.dev/scripts/testnet/restore_from_snapshot.sh | bash`
+
 ### 7.4 Servisleri Başlatma
 
 ```bash
@@ -743,6 +820,9 @@ systemctl status monad-bft monad-execution monad-rpc --no-pager | grep Active
 ```
 
 3 servis de `active (running)` olmalı.
+
+> RPC sunmayan node (çoğu validator): `systemctl disable --now monad-rpc`.  
+> Authenticated UDP kontrolü: `ss -uln | grep -E ':800[01] '` → sadece `8001`.
 
 ### 7.5 Canlı Doğrulama
 
@@ -792,9 +872,9 @@ scp root@${SUNUCU_IP}:/home/monad/monad-bft/config/node.toml ./
 
 <div align="center">
 
-**HazenNetworkSolutions**  
+**Hazen Network Solutions**  
 🌐 [hazennetworksolutions.com](https://hazennetworksolutions.com)
 
-*Monad v0.14.3 — 19 Mayıs 2026*
+*Monad v0.17.0 (monad-services v0.1.0) — 15 Aralık 2026*
 
 </div>

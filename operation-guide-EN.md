@@ -7,8 +7,9 @@
 
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04+-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com)
 [![Monad](https://img.shields.io/badge/Monad-Testnet-836EF9?style=flat-square)](https://monad.xyz)
-[![Version](https://img.shields.io/badge/Node%20Version-v0.14.3-brightgreen?style=flat-square)](https://docs.monad.xyz)
-[![Chain ID](https://img.shields.io/badge/Chain%20ID-10143-blue?style=flat-square)](https://docs.monad.xyz/developer-essentials/testnets)
+[![Version](https://img.shields.io/badge/Node%20Version-v0.17.0-brightgreen?style=flat-square)](https://github.com/category-labs/monad-bft/releases/tag/v0.17.0)
+[![monad-services](https://img.shields.io/badge/monad--services-v0.1.0-brightgreen?style=flat-square)](https://github.com/category-labs/monad-services/releases/tag/v0.1.0)
+[![Chain ID](https://img.shields.io/badge/Chain%20ID-10143-blue?style=flat-square)](https://docs.monad.xyz/developer-essentials/testnet)
 
 [hazennetworksolutions.com](https://hazennetworksolutions.com)
 
@@ -16,10 +17,10 @@
 
 ---
 
-> **Author:** HazenNetworkSolutions  
+> **Author:** Hazen Network Solutions  
 > **Network:** Monad Testnet (Chain ID: 10143)  
-> **Version:** v0.14.3  
-> **Last Updated:** 19 May 2026  
+> **Version:** `monad` v0.17.0 + `monad-services` v0.1.0  
+> **Last Updated:** 15 December 2026  
 > **Official Docs:** [docs.monad.xyz](https://docs.monad.xyz/node-ops)
 
 ---
@@ -42,12 +43,13 @@
 
 | Component | Minimum |
 |---|---|
-| Operating System | Ubuntu 24.04+ (bare-metal, not VM) |
-| CPU | 16 physical cores @ 4.5GHz (AMD Ryzen 7950X/9950X recommended) |
-| RAM | 32GB minimum (64GB recommended) |
-| Disk 1 (TrieDB) | 2TB NVMe SSD — dedicated, no RAID |
-| Disk 2 (OS) | 500GB+ NVMe SSD |
-| Kernel | Linux 6.8.0-60 or higher |
+| Operating System | Ubuntu 24.04+ (bare-metal, not VM / cloud) |
+| CPU | 16 cores @ 4.5 GHz+ base clock (e.g. AMD Ryzen 9950X / 7950X, AMD EPYC 4584PX) |
+| RAM | 32 GB+ |
+| Disk 1 (TrieDB) | 2 TB NVMe — dedicated, no RAID |
+| Disk 2 (OS / MonadBFT) | 500 GB NVMe |
+| Disk type | PCIe Gen4x4 NVMe SSD or better |
+| Bandwidth | 300 Mbit/s (validators) / 100 Mbit/s (full nodes) |
 
 > ⚠️ SMT/HyperThreading must be disabled from BIOS.  
 > ⚠️ The TrieDB disk must be a dedicated drive with no RAID configuration or mount point.
@@ -101,6 +103,8 @@ curl -sSL $CL_BUCKET/scripts/testnet/restore_from_snapshot.sh | bash
 
 > ⚠️ Do not start services before the snapshot restore completes.
 
+> ℹ️ Since the MIP-8 hard fork (testnet: 12 Aug 2026) a hard reset creates a **page-only** TrieDB (`State machine kind: monad`) automatically. If `REMOTE_VALIDATORS_URL` / `REMOTE_FORKPOINT_URL` are not set in `.env`, fetch `forkpoint.toml` and `validators.toml` manually as described in the official [Hard Reset Instructions](https://docs.monad.xyz/node-ops/node-recovery/hard-reset).
+
 ---
 
 ### 1.3 Server Migration (Key Migration)
@@ -120,23 +124,91 @@ curl -sSL $CL_BUCKET/scripts/testnet/restore_from_snapshot.sh | bash
 
 New version announcements:
 - Telegram: [Monad Node Announcements](https://t.me/MonadNodeAnnouncements)
-- Discord: `#mainnet-fullnode-announcements`
+- Discord: `#mainnet-fullnode-announcements` (full nodes), `#mainnet-validator-announcements` (validators)
+- Per-version steps: [docs.monad.xyz/node-ops/upgrade-instructions](https://docs.monad.xyz/node-ops/upgrade-instructions)
+- Current network versions: [docs.monad.xyz/networks.json](https://docs.monad.xyz/networks.json)
+
+> ⚠️ Upgrade only after the official announcement for your network (GitHub release notes say the same). VDP validators are expected to upgrade within 48 hours of an announcement.
+
+### 2.1 Current Testnet Upgrade: v0.16.7 → v0.17.0
+
+What changes: RPC moves to the new `monad-services` package, unauthenticated UDP is removed (**UDP 8001 must be open**, 8000/udp is no longer bound), and the `deterministic_raptorcast_rollout` key must be removed from `node.toml`.
 
 ```bash
-# Set the new version here
-VERSION="0.14.3"
+# 1. Pre-checks
+grep -n deterministic_raptorcast_rollout /home/monad/monad-bft/config/node.toml   # must print nothing (delete the line if it does)
+ufw status | grep 8001                                                             # if missing: ufw allow 8001/udp
 
-apt update && apt install --reinstall monad=${VERSION} -y \
+# 2. Stop services (keeps needrestart from restarting them mid-install)
+systemctl stop monad-bft monad-execution monad-rpc
+
+# 3. Only if upgrading from v0.16.5 or earlier: re-import the rotated APT key
+curl -fsSL https://bucket.monadinfra.com/config/category-labs-apt-key.asc \
+  | gpg --dearmor --yes -o /etc/apt/keyrings/category-labs.gpg
+
+# 4. Install both packages in one command and hold them
+apt update && apt install monad=0.17.0 monad-services=0.1.0 -y --allow-change-held-packages
+apt-mark hold monad monad-services
+
+readlink -f /usr/local/bin/monad-rpc   # expected: /usr/bin/monad-rpc
+dpkg -S /usr/local/bin/monad-rpc       # expected: monad-services: /usr/local/bin/monad-rpc
+
+# 5. Start and verify
+systemctl daemon-reload
+systemctl start monad-bft monad-execution monad-rpc
+# (node without RPC: systemctl disable --now monad-rpc && systemctl start monad-bft monad-execution)
+systemctl status monad-bft monad-execution monad-rpc --no-pager -l
+ss -uln | grep -E ':800[01] '          # expect only 8001
+dpkg-query -W monad monad-services     # expect monad 0.17.0, monad-services 0.1.0
+```
+
+> While the old version shuts down, a burst of `waltrace thread stopped` errors and panics in `triedb_val_set.rs` / `ipc.rs` is expected.  
+> If you serve RPC: `eth_simulateV1` now defaults to `validation: false`.
+
+### 2.2 Rollback to v0.16.7
+
+```bash
+systemctl stop monad-bft monad-execution monad-rpc
+apt-mark unhold monad monad-services
+apt remove monad-services -y
+apt install --reinstall monad=0.16.7 -y --allow-downgrades --allow-change-held-packages
+apt-mark hold monad
+rm -f /home/monad/monad-bft/config/peers.toml   # v0.16.7 cannot parse the v0.17.0 peers.toml
+systemctl start monad-bft monad-execution monad-rpc
+```
+
+### 2.3 Node Still on v0.14.x / v0.15.x (slot-encoded DB)
+
+Testnet activated MIP-8 (page-encoded storage, `MONAD_TEN`) on 12 Aug 2026. From v0.16.0 a testnet node refuses to start without a page timeline, and `monad-mpt --upgrade` / `--repair` were removed in v0.16.6. For a node that missed these upgrades, the practical path is:
+
+1. Re-import the APT key and install `monad=0.17.0 monad-services=0.1.0` (Section 2.1, steps 2–4)
+2. Compare `node.toml` with the current [testnet template](https://bucket.monadinfra.com/config/testnet/latest/full-node-node.toml): `[peer_discovery]` now uses `self_address` (IP only), `self_tcp_port`, `self_auth_port`; `[prometheus]` was renamed to `[metrics]` in v0.16.0; `deterministic_raptorcast_rollout` must be removed. Re-sign the name record (Section 7.1) with `SELF_RECORD_SEQ_NUM` = previous + 1
+3. Run a **Hard Reset** (Section 1.2) — after the fork it builds a page-only TrieDB
+4. Verify: `monad-mpt --storage /dev/triedb` → `Primary: State machine kind: monad`
+
+> Confirm this path in the Monad Discord before doing it on a validator.
+
+### 2.4 Generic Template (future versions)
+
+```bash
+# Set the announced versions here
+VERSION="0.17.0"
+SERVICES_VERSION="0.1.0"
+
+systemctl stop monad-bft monad-execution monad-rpc
+apt update && apt install monad=${VERSION} monad-services=${SERVICES_VERSION} -y \
   --allow-downgrades --allow-change-held-packages
-
-systemctl restart monad-bft monad-execution monad-rpc
+apt-mark hold monad monad-services
+systemctl daemon-reload
+systemctl start monad-bft monad-execution monad-rpc
 
 # Verify
-monad-rpc --version
+dpkg-query -W monad monad-services
+monad-rpc -V
 systemctl status monad-bft monad-execution monad-rpc --no-pager | grep Active
 ```
 
-> Always read the release notes. If `node.toml` changes are required, update the relevant fields.
+> Always read the version-specific upgrade page first. If `node.toml` changes are required, update the relevant fields before starting.
 
 ---
 
@@ -169,26 +241,21 @@ curl -sSL https://bucket.monadinfra.com/scripts/monad-status.sh \
 monad-status
 ```
 
-### monlog (BFT Log Analysis)
+### Consensus Info with ledger-tail
 ```bash
-# Grant monad user journal access (as root)
-usermod -a -G systemd-journal monad
-
-# Install and run as monad user
-su - monad
-cd /home/monad
-curl -sSL https://pub-b0d0d7272c994851b4c8af22a766f571.r2.dev/scripts/monlog -O
-chmod u+x ./monlog
-./monlog             # One-time run
-watch -d "./monlog"  # Live monitoring
+systemctl start monad-ledger-tail
+journalctl -fu monad-ledger-tail
 ```
+
+> The `monlog` script from earlier versions of this guide is no longer available at its old URL (404).
 
 ### TrieDB Disk Usage
 ```bash
 monad-mpt --storage /dev/triedb
 ```
 
-> TrieDB auto-compacts at ~80% capacity. Monitor regularly.
+> TrieDB auto-compacts at ~80% capacity. Monitor regularly.  
+> The `Active timelines` section should show a single `Primary: State machine kind: monad` (page-encoded).
 
 ### Log Monitoring
 ```bash
@@ -197,21 +264,21 @@ journalctl -u monad-execution -f --no-pager
 journalctl -u monad-rpc -f --no-pager
 ```
 
-### OTEL Metrics Push (VDP Required)
+### Metrics (Prometheus, port 9143)
 
-The VDP requires metrics to be actively pushed to Monad Foundation's infrastructure. The script below automatically detects your SECP key and configures the OTEL Collector:
+Since v0.16.0 `monad-bft` exposes a native Prometheus endpoint on `9143/TCP` (enabled by default). `monad-rpc` uses `9144`.
 
 ```bash
-curl -fsSL -o /tmp/otel-validator-setup.sh https://bucket.monadinfra.com/tmp/otel-validator-setup.sh
-echo "92cca0add5456db13c792b6e1b484999724b348ebd41a40a73d7f42086f26a23  /tmp/otel-validator-setup.sh" | sha256sum -c && sudo bash /tmp/otel-validator-setup.sh
+curl -s http://127.0.0.1:9143/metrics | head
 ```
 
-Verify:
+> Collecting metrics through the OTEL collector (the old `otel-validator-setup.sh` push) is **deprecated**. Keep `9143` closed to the public and allow only the Monad Foundation monitoring IP, following the official [Prometheus Metrics Migration](https://docs.monad.xyz/node-ops/upgrade-instructions/prometheus-metrics-migration) page when the Foundation announces it. Compliance per validator is published at [validator-data/testnet.json](https://bucket.monadinfra.com/validator-data/testnet.json).
+
+### Version
 ```bash
-curl -s http://localhost:8889/metrics | grep secp_key | head -3
+dpkg-query -W monad monad-services
+monad-rpc -V
 ```
-
-> The script is idempotent — if already configured, it exits without making changes.
 
 ---
 
@@ -243,7 +310,7 @@ apt install -y curl nvme-cli aria2 jq rsync parted cpufrequtils mdadm
 # ── 2. Kernel Check ──────────────────────────────────────────────
 KERNEL=$(uname -r)
 echo "[2/6] Current kernel: $KERNEL"
-echo "      Required: 6.8.0-60 or higher"
+echo "      (Official docs no longer list a minimum kernel; keep Ubuntu 24.04 fully updated)"
 
 # ── 3. Disable SMT (HyperThreading) ──────────────────────────────
 echo "[3/6] Disabling SMT via GRUB (nosmt)..."
@@ -461,7 +528,7 @@ Fill in and export these before running the script:
 ```bash
 # Required
 export NODE_NAME="full_PROVIDERNAME"
-# Example: export NODE_NAME="full_HazenNetworkSolutions"
+# Example: export NODE_NAME="full_HazenNetworkSolutions-1"
 
 export BENEFICIARY="0x0000000000000000000000000000000000000000"
 # Use burn address for full nodes.
@@ -472,8 +539,8 @@ export SELF_RECORD_SEQ_NUM=1
 
 # If restoring existing keys (server migration):
 # Get IKM values from the "Keystore secret:" line in backup files
-# export SECP_IKM="306c9aa1..."
-# export BLS_IKM="8ec77aeb..."
+# export SECP_IKM="<SECP_IKM_HEX>"
+# export BLS_IKM="<BLS_IKM_HEX>"
 ```
 
 ### 6.2 Phase 2 Script
@@ -507,11 +574,12 @@ Components: main
 Signed-By: /etc/apt/keyrings/category-labs.gpg
 EOF
 
-curl -fsSL https://pkg.category.xyz/keys/public-key.asc \
+curl -fsSL https://bucket.monadinfra.com/config/category-labs-apt-key.asc \
   | gpg --dearmor --yes -o /etc/apt/keyrings/category-labs.gpg
 
-apt update && apt install -y monad
-echo "  ✅ Monad installed: $(monad-rpc --version 2>&1 | grep -o 'v[0-9.]*' | head -1)"
+apt update && apt install -y monad=0.17.0 monad-services=0.1.0
+apt-mark hold monad monad-services
+echo "  ✅ Installed: $(dpkg-query -W -f='${Package} ${Version}  ' monad monad-services)"
 
 # ── 3. User and Directory Structure ──────────────────────────────
 echo "[3/9] Creating monad user and directories..."
@@ -551,7 +619,7 @@ EOF
 
 # Backup the password
 echo "Keystore password: ${KP}" > /opt/monad/backup/keystore-password-backup
-echo "  ✅ Keystore password: $KP"
+echo "  ✅ Keystore password generated (not printed)."
 echo "  ✅ Backup: /opt/monad/backup/keystore-password-backup"
 
 source /home/monad/.env
@@ -625,10 +693,9 @@ ufw allow ssh
 ufw allow 8000
 ufw allow 8001
 ufw --force enable
-# UDP spam protection (resets on reboot; install iptables-persistent to make it permanent)
-iptables -I INPUT -p udp --dport 8000 -m length --length 0:1400 -j DROP
-echo "  ✅ UFW enabled. Open ports: 22 (SSH), 8000, 8001"
-echo "  ℹ️  iptables rule resets on reboot. For persistence: apt install iptables-persistent"
+# v0.17.0+: raptorcast uses only authenticated UDP 8001 (UDP 8000 is no longer bound),
+# so the old UDP 8000 anti-spam iptables rule is not needed on testnet.
+echo "  ✅ UFW enabled. Open ports: 22 (SSH), 8000 (TCP), 8001 (authenticated UDP)"
 
 # ── 9. File Permissions ──────────────────────────────────────────
 echo "[9/9] Setting file permissions..."
@@ -671,22 +738,25 @@ echo "Seq num: ${SELF_RECORD_SEQ_NUM:-1}"
 # Generate signature
 source /home/monad/.env
 monad-sign-name-record \
-  --address ${SERVER_IP}:8000 \
+  --ip ${SERVER_IP} \
+  --tcp-port 8000 \
   --authenticated-udp-port 8001 \
   --keystore-path /home/monad/monad-bft/config/id-secp \
   --password "${KEYSTORE_PASSWORD}" \
   --self-record-seq-num ${SELF_RECORD_SEQ_NUM:-1}
 ```
 
-Write the 3 output values into the `[peer_discovery]` section of `node.toml`:
+Write the 5 output lines into the `[peer_discovery]` section of `node.toml` (the old `--address IP:PORT` flag was replaced in v0.15.2):
 
 ```bash
 nano /home/monad/monad-bft/config/node.toml
 ```
 
 ```toml
-self_address = "<SERVER_IP>:8000"
+self_address = "<SERVER_IP>"
+self_tcp_port = 8000
 self_record_seq_num = 1
+self_auth_port = 8001
 self_name_record_sig = "<SIGNATURE_HEX>"
 ```
 
@@ -699,21 +769,26 @@ enable_client = true
 expand_to_group = true
 ```
 
+And make sure the removed key is not present (v0.17.0 will not start otherwise):
+```bash
+grep -n deterministic_raptorcast_rollout /home/monad/monad-bft/config/node.toml   # must print nothing
+```
+
 ### 7.2 Format TrieDB
 
 ```bash
-systemctl start monad-mpt
-sleep 10
-journalctl -u monad-mpt -n 20 -o cat
+monad-mpt --storage /dev/triedb --truncate --state-machine monad --yes
 ```
 
-Expected output at the end:
+Expected output (abridged):
 ```
 MPT database on storages:
           Capacity           Used      %  Path
            X.XX Tb      ...Mb  0.01%  "/dev/..."
 ...
-monad-mpt.service: Deactivated successfully.
+Active timelines:
+     Primary:
+        State machine kind: monad
 ```
 
 ### 7.3 Load Snapshot
@@ -732,6 +807,8 @@ Successful output:
 Snapshot imported at block ID: XXXXXXXX
 ```
 
+Alternative provider (Category Labs): `curl -sSL https://pub-b0d0d7272c994851b4c8af22a766f571.r2.dev/scripts/testnet/restore_from_snapshot.sh | bash`
+
 ### 7.4 Start Services
 
 ```bash
@@ -744,6 +821,9 @@ systemctl status monad-bft monad-execution monad-rpc --no-pager | grep Active
 ```
 
 All 3 services should show `active (running)`.
+
+> Node without RPC (most validators): `systemctl disable --now monad-rpc`.  
+> Check authenticated UDP: `ss -uln | grep -E ':800[01] '` → only `8001`.
 
 ### 7.5 Live Verification
 
@@ -793,9 +873,9 @@ scp root@${SERVER_IP}:/home/monad/monad-bft/config/node.toml ./
 
 <div align="center">
 
-**HazenNetworkSolutions**  
+**Hazen Network Solutions**  
 🌐 [hazennetworksolutions.com](https://hazennetworksolutions.com)
 
-*Monad v0.14.3 — 19 May 2026*
+*Monad v0.17.0 (monad-services v0.1.0) — 15 December 2026*
 
 </div>
